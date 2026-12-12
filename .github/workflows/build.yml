@@ -1,0 +1,954 @@
+name: Build RBX Boost
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Generate project
+        run: |
+          mkdir -p app/src/main/java/fr/he/rbxboost
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "RbxBoost"
+          include ':app'
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2g
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'fr.he.rbxboost'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'fr.he.rbxboost'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 2
+                  versionName '2.0'
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES"/>
+              <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"/>
+              <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY"/>
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+              <uses-permission android:name="android.permission.WRITE_SETTINGS"/>
+              <uses-permission android:name="android.permission.INTERNET"/>
+              <queries><package android:name="com.roblox.client"/></queries>
+              <application
+                  android:label="RBX Boost"
+                  android:icon="@android:drawable/ic_media_play"
+                  android:theme="@android:style/Theme.Material.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true"
+                      android:screenOrientation="portrait">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+                  <service android:name=".OverlayService" android:exported="false"
+                      android:foregroundServiceType="specialUse">
+                      <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                          android:value="floating_menu"/>
+                  </service>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/fr/he/rbxboost/MainActivity.java <<'EOF'
+          package fr.he.rbxboost;
+
+          import android.app.Activity;
+          import android.app.ActivityManager;
+          import android.app.NotificationManager;
+          import android.content.Intent;
+          import android.content.pm.ApplicationInfo;
+          import android.content.pm.PackageManager;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.GradientDrawable;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.provider.Settings;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+          import android.widget.Toast;
+
+          public class MainActivity extends Activity {
+              static final String RBX = "com.roblox.client";
+              TextView ram, log;
+              Button dnd;
+              final Handler ui = new Handler(Looper.getMainLooper());
+
+              @Override protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setPadding(dp(20), dp(40), dp(20), dp(20));
+                  root.setBackgroundColor(0xFF111318);
+
+                  TextView title = text("RBX Boost", 30, 0xFFFFFFFF);
+                  title.setTypeface(Typeface.DEFAULT_BOLD);
+                  ram = text("", 16, 0xFFB0B8C4);
+                  root.addView(title);
+                  root.addView(ram);
+
+                  root.addView(button("ACTIVER LE BOUTON L", 0xFF7C4DFF, () -> startL()));
+                  root.addView(button("BOOST + LANCER ROBLOX", 0xFF00A86B, () -> boost()));
+                  root.addView(button("Lancer Roblox sans boost", 0xFF2D3340, () -> launch()));
+                  dnd = button("Ne pas déranger", 0xFF2D3340, () -> toggleDnd());
+                  root.addView(dnd);
+                  root.addView(button("Autoriser luminosité / rotation", 0xFF2D3340, () ->
+                      startActivity(new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                          Uri.parse("package:" + getPackageName())))));
+                  root.addView(button("Batterie Roblox → Non restreinte", 0xFF2D3340, () ->
+                      startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                          Uri.parse("package:" + RBX)))));
+                  root.addView(button("Arrêter le bouton L", 0xFF2D3340, () ->
+                      stopService(new Intent(this, OverlayService.class))));
+
+                  log = text("Astuce : dans Roblox, baisse la qualité graphique et règle la limite de FPS.\n", 13, 0xFF8A93A0);
+                  ScrollView sv = new ScrollView(this);
+                  sv.addView(log);
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, 0, 1f);
+                  lp.topMargin = dp(16);
+                  root.addView(sv, lp);
+
+                  ScrollView page = new ScrollView(this);
+                  page.setFillViewport(true);
+                  page.setBackgroundColor(0xFF111318);
+                  page.addView(root);
+                  setContentView(page);
+              }
+
+              @Override protected void onResume() {
+                  super.onResume();
+                  refreshRam();
+                  refreshDnd();
+              }
+
+              void startL() {
+                  if (!Settings.canDrawOverlays(this)) {
+                      Toast.makeText(this, "Active « RBX Boost » puis reviens", Toast.LENGTH_LONG).show();
+                      startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                          Uri.parse("package:" + getPackageName())));
+                      return;
+                  }
+                  if (Build.VERSION.SDK_INT >= 33
+                      && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+                      requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
+                  }
+                  startForegroundService(new Intent(this, OverlayService.class));
+                  log("Bouton L activé. Touche-le pour ouvrir le menu, glisse-le pour le déplacer.");
+              }
+
+              void boost() {
+                  final long before = availMb();
+                  log("Boost en cours…");
+                  new Thread(() -> {
+                      int n = Tools.killBackground(this);
+                      ui.postDelayed(() -> {
+                          long after = availMb();
+                          log(n + " applis fermées en arrière-plan, RAM libérée : "
+                              + Math.max(0, after - before) + " Mo");
+                          refreshRam();
+                          launch();
+                      }, 800);
+                  }).start();
+              }
+
+              void launch() {
+                  if (!Tools.launch(this, RBX)) log("Roblox n'est pas installé.");
+              }
+
+              void toggleDnd() {
+                  Tools.toggleDnd(this);
+                  refreshDnd();
+              }
+
+              void refreshDnd() { dnd.setText(Tools.dndLabel(this)); }
+
+              void refreshRam() {
+                  ActivityManager.MemoryInfo mi = Tools.mem(this);
+                  ram.setText("RAM libre : " + (mi.availMem >> 20) + " / " + (mi.totalMem >> 20) + " Mo");
+              }
+
+              long availMb() { return Tools.mem(this).availMem >> 20; }
+
+              void log(String s) { log.append(s + "\n"); }
+
+              TextView text(String s, int sp, int color) {
+                  TextView t = new TextView(this);
+                  t.setText(s);
+                  t.setTextSize(sp);
+                  t.setTextColor(color);
+                  t.setPadding(0, dp(4), 0, dp(4));
+                  return t;
+              }
+
+              Button button(String s, int color, Runnable r) {
+                  Button bt = new Button(this);
+                  bt.setText(s);
+                  bt.setAllCaps(false);
+                  bt.setTextColor(0xFFFFFFFF);
+                  bt.setTextSize(16);
+                  GradientDrawable bg = new GradientDrawable();
+                  bg.setColor(color);
+                  bg.setCornerRadius(dp(12));
+                  bt.setBackground(bg);
+                  bt.setOnClickListener(v -> r.run());
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(56));
+                  lp.topMargin = dp(12);
+                  bt.setLayoutParams(lp);
+                  return bt;
+              }
+
+              int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density + 0.5f); }
+          }
+          EOF
+
+          cat > app/src/main/java/fr/he/rbxboost/Tools.java <<'EOF'
+          package fr.he.rbxboost;
+
+          import android.app.ActivityManager;
+          import android.app.NotificationManager;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.pm.ApplicationInfo;
+          import android.net.Uri;
+          import android.provider.Settings;
+          import android.widget.Toast;
+
+          final class Tools {
+              static ActivityManager.MemoryInfo mem(Context c) {
+                  ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+                  ((ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE)).getMemoryInfo(mi);
+                  return mi;
+              }
+
+              static int killBackground(Context c) {
+                  ActivityManager am = (ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE);
+                  int n = 0;
+                  for (ApplicationInfo ai : c.getPackageManager().getInstalledApplications(0)) {
+                      String p = ai.packageName;
+                      if (p.equals(c.getPackageName()) || p.equals(MainActivity.RBX)) continue;
+                      if ((ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0) continue;
+                      am.killBackgroundProcesses(p);
+                      n++;
+                  }
+                  return n;
+              }
+
+              static boolean launch(Context c, String pkg) {
+                  Intent i = c.getPackageManager().getLaunchIntentForPackage(pkg);
+                  if (i == null) {
+                      open(c, new Intent(Intent.ACTION_VIEW,
+                          Uri.parse("https://play.google.com/store/apps/details?id=" + pkg)));
+                      return false;
+                  }
+                  open(c, i);
+                  return true;
+              }
+
+              static void open(Context c, Intent i) {
+                  i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                  try { c.startActivity(i); }
+                  catch (Exception e) { Toast.makeText(c, "Impossible d'ouvrir", Toast.LENGTH_SHORT).show(); }
+              }
+
+              static boolean dndOn(Context c) {
+                  NotificationManager nm = c.getSystemService(NotificationManager.class);
+                  return nm.getCurrentInterruptionFilter() != NotificationManager.INTERRUPTION_FILTER_ALL;
+              }
+
+              static String dndLabel(Context c) { return "Ne pas déranger : " + (dndOn(c) ? "ON" : "OFF"); }
+
+              static void toggleDnd(Context c) {
+                  NotificationManager nm = c.getSystemService(NotificationManager.class);
+                  if (!nm.isNotificationPolicyAccessGranted()) {
+                      Toast.makeText(c, "Autorise RBX Boost puis reviens", Toast.LENGTH_LONG).show();
+                      open(c, new Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS));
+                      return;
+                  }
+                  nm.setInterruptionFilter(dndOn(c) ? NotificationManager.INTERRUPTION_FILTER_ALL
+                                                    : NotificationManager.INTERRUPTION_FILTER_PRIORITY);
+              }
+
+              static boolean canWrite(Context c) {
+                  if (Settings.System.canWrite(c)) return true;
+                  Toast.makeText(c, "Autorise RBX Boost à modifier les paramètres", Toast.LENGTH_LONG).show();
+                  open(c, new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                      Uri.parse("package:" + c.getPackageName())));
+                  return false;
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/fr/he/rbxboost/OverlayService.java <<'EOF'
+          package fr.he.rbxboost;
+
+          import android.animation.ValueAnimator;
+          import android.app.ActivityManager;
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.PendingIntent;
+          import android.app.Service;
+          import android.content.Intent;
+          import android.content.IntentFilter;
+          import android.content.SharedPreferences;
+          import android.content.pm.ServiceInfo;
+          import android.graphics.Color;
+          import android.graphics.PixelFormat;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.GradientDrawable;
+          import android.hardware.camera2.CameraCharacteristics;
+          import android.hardware.camera2.CameraManager;
+          import android.media.AudioManager;
+          import android.os.BatteryManager;
+          import android.os.Build;
+          import android.os.Handler;
+          import android.os.IBinder;
+          import android.os.Looper;
+          import android.os.SystemClock;
+          import android.provider.Settings;
+          import android.util.TypedValue;
+          import android.view.Gravity;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.SeekBar;
+          import android.widget.TextView;
+          import android.widget.Toast;
+          import java.net.InetSocketAddress;
+          import java.net.Socket;
+          import java.util.Locale;
+          import java.util.Random;
+          import java.util.function.IntConsumer;
+
+          public class OverlayService extends Service {
+              static final int[] COLORS = {0xFF7C4DFF, 0xFF00A86B, 0xFFFF3D71, 0xFF00B8D9, 0xFFFFAB00, 0xFFE040FB};
+              static final int BG = 0xF2111318, CARD = 0xFF2D3340, DIM = 0xFF8A93A0;
+
+              WindowManager wm;
+              SharedPreferences cfg;
+              TextView bubble;
+              WindowManager.LayoutParams bp;
+              LinearLayout panel, content, tabs;
+              final Handler h = new Handler(Looper.getMainLooper());
+              final Random rnd = new Random();
+
+              long swStart, swAcc;
+              boolean swRun, torch;
+              int counter;
+              int reactState; long reactT0;
+
+              @Override public IBinder onBind(Intent i) { return null; }
+
+              @Override public void onCreate() {
+                  super.onCreate();
+                  cfg = getSharedPreferences("cfg", MODE_PRIVATE);
+                  startFg();
+                  wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+                  makeBubble();
+              }
+
+              @Override public int onStartCommand(Intent i, int flags, int id) {
+                  if (i != null && "STOP".equals(i.getAction())) stopSelf();
+                  return START_NOT_STICKY;
+              }
+
+              @Override public void onDestroy() {
+                  closePanel();
+                  if (bubble != null && bubble.isAttachedToWindow()) wm.removeView(bubble);
+                  if (torch) toggleTorch();
+                  h.removeCallbacksAndMessages(null);
+                  super.onDestroy();
+              }
+
+              void startFg() {
+                  NotificationManager nm = getSystemService(NotificationManager.class);
+                  nm.createNotificationChannel(new NotificationChannel("l", "Bouton L", NotificationManager.IMPORTANCE_MIN));
+                  PendingIntent stop = PendingIntent.getService(this, 0,
+                      new Intent(this, OverlayService.class).setAction("STOP"), PendingIntent.FLAG_IMMUTABLE);
+                  Notification n = new Notification.Builder(this, "l")
+                      .setSmallIcon(android.R.drawable.ic_media_play)
+                      .setContentTitle("Bouton L actif")
+                      .setContentText("Touche ici pour le fermer")
+                      .setContentIntent(stop)
+                      .setOngoing(true)
+                      .build();
+                  if (Build.VERSION.SDK_INT >= 34) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+                  else startForeground(1, n);
+              }
+
+              // ---------- bouton flottant ----------
+
+              void makeBubble() {
+                  bubble = new TextView(this);
+                  bubble.setText("L");
+                  bubble.setTextColor(Color.WHITE);
+                  bubble.setTypeface(Typeface.DEFAULT_BOLD);
+                  bubble.setGravity(Gravity.CENTER);
+                  bp = new WindowManager.LayoutParams(1, 1,
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
+                  bp.gravity = Gravity.TOP | Gravity.START;
+                  bp.x = cfg.getInt("bx", 0);
+                  bp.y = cfg.getInt("by", dp(200));
+                  styleBubble();
+                  bubble.setOnTouchListener(new View.OnTouchListener() {
+                      int sx, sy; float rx, ry; boolean moved;
+                      @Override public boolean onTouch(View v, MotionEvent e) {
+                          switch (e.getActionMasked()) {
+                              case MotionEvent.ACTION_DOWN:
+                                  sx = bp.x; sy = bp.y; rx = e.getRawX(); ry = e.getRawY(); moved = false;
+                                  bubble.animate().scaleX(0.88f).scaleY(0.88f).setDuration(80).start();
+                                  return true;
+                              case MotionEvent.ACTION_MOVE:
+                                  int dx = (int) (e.getRawX() - rx), dy = (int) (e.getRawY() - ry);
+                                  if (Math.abs(dx) + Math.abs(dy) > dp(8)) moved = true;
+                                  if (moved) { bp.x = sx + dx; bp.y = Math.max(0, sy + dy); wm.updateViewLayout(bubble, bp); }
+                                  return true;
+                              case MotionEvent.ACTION_UP:
+                              case MotionEvent.ACTION_CANCEL:
+                                  bubble.animate().scaleX(1f).scaleY(1f).setDuration(120).start();
+                                  if (moved) snap(); else togglePanel();
+                                  return true;
+                          }
+                          return false;
+                      }
+                  });
+                  wm.addView(bubble, bp);
+              }
+
+              void styleBubble() {
+                  int size = dp(cfg.getInt("size", 56));
+                  bp.width = size;
+                  bp.height = size;
+                  GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                      new int[]{accent(), darker(accent())});
+                  g.setShape(GradientDrawable.OVAL);
+                  g.setStroke(dp(2), 0xCCFFFFFF);
+                  bubble.setBackground(g);
+                  bubble.setTextSize(TypedValue.COMPLEX_UNIT_PX, size * 0.48f);
+                  bubble.setAlpha(cfg.getInt("alpha", 90) / 100f);
+                  if (bubble.isAttachedToWindow()) wm.updateViewLayout(bubble, bp);
+              }
+
+              void snap() {
+                  int w = getResources().getDisplayMetrics().widthPixels;
+                  int target = bp.x + bp.width / 2 < w / 2 ? 0 : w - bp.width;
+                  cfg.edit().putInt("bx", target).putInt("by", bp.y).apply();
+                  ValueAnimator a = ValueAnimator.ofInt(bp.x, target);
+                  a.setDuration(220);
+                  a.addUpdateListener(an -> {
+                      bp.x = (int) an.getAnimatedValue();
+                      if (bubble.isAttachedToWindow()) wm.updateViewLayout(bubble, bp);
+                  });
+                  a.start();
+              }
+
+              // ---------- menu ----------
+
+              void togglePanel() {
+                  if (panel != null) { closePanel(); return; }
+                  panel = new LinearLayout(this);
+                  panel.setOrientation(LinearLayout.VERTICAL);
+                  panel.setPadding(dp(14), dp(12), dp(14), dp(14));
+                  GradientDrawable bg = new GradientDrawable();
+                  bg.setColor(BG);
+                  bg.setCornerRadius(dp(20));
+                  bg.setStroke(dp(2), accent());
+                  panel.setBackground(bg);
+
+                  LinearLayout head = row();
+                  TextView t = tv("L MENU", 20, Color.WHITE);
+                  t.setTypeface(Typeface.DEFAULT_BOLD);
+                  head.addView(t, new LinearLayout.LayoutParams(0, -2, 1f));
+                  TextView x = tv("✕", 22, DIM);
+                  x.setPadding(dp(12), 0, dp(4), 0);
+                  x.setOnClickListener(v -> closePanel());
+                  head.addView(x);
+                  panel.addView(head);
+
+                  tabs = row();
+                  String[] names = {"STATS", "OUTILS", "FUN", "CONFIG"};
+                  for (int i = 0; i < names.length; i++) {
+                      final int idx = i;
+                      TextView tb = tv(names[i], 12, Color.WHITE);
+                      tb.setTypeface(Typeface.DEFAULT_BOLD);
+                      tb.setGravity(Gravity.CENTER);
+                      tb.setPadding(0, dp(9), 0, dp(9));
+                      tb.setOnClickListener(v -> showTab(idx));
+                      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
+                      lp.setMargins(dp(2), dp(10), dp(2), dp(8));
+                      tabs.addView(tb, lp);
+                  }
+                  panel.addView(tabs);
+
+                  ScrollView sv = new ScrollView(this);
+                  content = new LinearLayout(this);
+                  content.setOrientation(LinearLayout.VERTICAL);
+                  sv.addView(content);
+                  panel.addView(sv, new LinearLayout.LayoutParams(-1, dp(360)));
+
+                  int w = Math.min(getResources().getDisplayMetrics().widthPixels - dp(24), dp(360));
+                  WindowManager.LayoutParams pp = new WindowManager.LayoutParams(w, -2,
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
+                  pp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+                  pp.y = dp(70);
+                  pp.windowAnimations = android.R.style.Animation_Dialog;
+                  wm.addView(panel, pp);
+                  showTab(cfg.getInt("tab", 0));
+              }
+
+              void closePanel() {
+                  h.removeCallbacksAndMessages(null);
+                  reactState = 0;
+                  if (panel != null && panel.isAttachedToWindow()) wm.removeView(panel);
+                  panel = null;
+              }
+
+              void showTab(int idx) {
+                  cfg.edit().putInt("tab", idx).apply();
+                  for (int i = 0; i < tabs.getChildCount(); i++) {
+                      GradientDrawable g = new GradientDrawable();
+                      g.setCornerRadius(dp(10));
+                      g.setColor(i == idx ? accent() : CARD);
+                      tabs.getChildAt(i).setBackground(g);
+                  }
+                  h.removeCallbacksAndMessages(null);
+                  reactState = 0;
+                  content.removeAllViews();
+                  if (idx == 0) tabStats();
+                  else if (idx == 1) tabTools();
+                  else if (idx == 2) tabFun();
+                  else tabConfig();
+              }
+
+              // ---------- STATS ----------
+
+              void tabStats() {
+                  TextView ram = stat(), bat = stat(), temp = stat(), ping = stat(), up = stat();
+                  content.addView(tv("Mis à jour toutes les 2 s", 11, DIM));
+                  Runnable loop = new Runnable() {
+                      @Override public void run() {
+                          ActivityManager.MemoryInfo mi = Tools.mem(OverlayService.this);
+                          long free = mi.availMem >> 20, total = mi.totalMem >> 20;
+                          ram.setText("RAM libre    " + free + " / " + total + " Mo");
+                          ram.setTextColor(mi.lowMemory ? 0xFFFF3D71 : Color.WHITE);
+
+                          Intent b = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                          if (b != null) {
+                              int lvl = b.getIntExtra(BatteryManager.EXTRA_LEVEL, 0);
+                              int sc = Math.max(1, b.getIntExtra(BatteryManager.EXTRA_SCALE, 100));
+                              int st = b.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+                              boolean ch = st == BatteryManager.BATTERY_STATUS_CHARGING || st == BatteryManager.BATTERY_STATUS_FULL;
+                              bat.setText("Batterie     " + (lvl * 100 / sc) + " %" + (ch ? "  (en charge)" : ""));
+                              float tc = b.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10f;
+                              temp.setText(String.format(Locale.FRANCE, "Température  %.1f °C%s", tc, tc >= 42 ? "  (chaud !)" : ""));
+                              temp.setTextColor(tc >= 42 ? 0xFFFF3D71 : tc >= 38 ? 0xFFFFAB00 : Color.WHITE);
+                          }
+
+                          long s = SystemClock.elapsedRealtime() / 1000;
+                          up.setText("Allumé depuis  " + s / 3600 + " h " + (s / 60) % 60 + " min");
+
+                          new Thread(() -> {
+                              long ms = pingMs();
+                              h.post(() -> {
+                                  ping.setText("Ping         " + (ms < 0 ? "pas de réseau" : ms + " ms"));
+                                  ping.setTextColor(ms < 0 || ms > 150 ? 0xFFFF3D71 : ms > 80 ? 0xFFFFAB00 : 0xFF00E096);
+                              });
+                          }).start();
+                          h.postDelayed(this, 2000);
+                      }
+                  };
+                  h.post(loop);
+              }
+
+              long pingMs() {
+                  long t = SystemClock.elapsedRealtime();
+                  try (Socket s = new Socket()) {
+                      s.connect(new InetSocketAddress("1.1.1.1", 443), 2000);
+                      return SystemClock.elapsedRealtime() - t;
+                  } catch (Exception e) {
+                      return -1;
+                  }
+              }
+
+              // ---------- OUTILS ----------
+
+              void tabTools() {
+                  content.addView(btn("Boost RAM", v -> boost(false)));
+                  content.addView(btn("Boost + lancer Roblox", v -> boost(true)));
+                  content.addView(btn("Lancer Roblox", v -> { closePanel(); Tools.launch(this, MainActivity.RBX); }));
+
+                  Button dnd = btn(Tools.dndLabel(this), null);
+                  dnd.setOnClickListener(v -> { Tools.toggleDnd(this); dnd.setText(Tools.dndLabel(this)); });
+                  content.addView(dnd);
+
+                  Button tl = btn("Lampe torche : " + (torch ? "ON" : "OFF"), null);
+                  tl.setOnClickListener(v -> { toggleTorch(); tl.setText("Lampe torche : " + (torch ? "ON" : "OFF")); });
+                  content.addView(tl);
+
+                  Button rot = btn(rotLabel(), null);
+                  rot.setOnClickListener(v -> {
+                      if (!Tools.canWrite(this)) return;
+                      int cur = Settings.System.getInt(getContentResolver(), Settings.System.ACCELEROMETER_ROTATION, 1);
+                      Settings.System.putInt(getContentResolver(), Settings.System.ACCELEROMETER_ROTATION, cur == 1 ? 0 : 1);
+                      rot.setText(rotLabel());
+                  });
+                  content.addView(rot);
+
+                  content.addView(label("Luminosité"));
+                  int bri = Settings.System.getInt(getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, 128);
+                  content.addView(seek(255, bri, p -> {
+                      if (!Settings.System.canWrite(this)) return;
+                      Settings.System.putInt(getContentResolver(), Settings.System.SCREEN_BRIGHTNESS_MODE,
+                          Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL);
+                      Settings.System.putInt(getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, Math.max(1, p));
+                  }, () -> Tools.canWrite(this)));
+
+                  AudioManager am = getSystemService(AudioManager.class);
+                  content.addView(label("Volume"));
+                  content.addView(seek(am.getStreamMaxVolume(AudioManager.STREAM_MUSIC),
+                      am.getStreamVolume(AudioManager.STREAM_MUSIC),
+                      p -> am.setStreamVolume(AudioManager.STREAM_MUSIC, p, 0), null));
+
+                  content.addView(btn("Wi-Fi / données", v -> {
+                      closePanel();
+                      Tools.open(this, new Intent(Build.VERSION.SDK_INT >= 29
+                          ? Settings.Panel.ACTION_INTERNET_CONNECTIVITY : Settings.ACTION_WIRELESS_SETTINGS));
+                  }));
+              }
+
+              String rotLabel() {
+                  int cur = Settings.System.getInt(getContentResolver(), Settings.System.ACCELEROMETER_ROTATION, 1);
+                  return "Rotation auto : " + (cur == 1 ? "ON" : "OFF");
+              }
+
+              void boost(boolean launch) {
+                  long before = Tools.mem(this).availMem >> 20;
+                  toast("Boost en cours…");
+                  new Thread(() -> {
+                      int n = Tools.killBackground(this);
+                      new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                          long after = Tools.mem(this).availMem >> 20;
+                          toast(n + " applis fermées, +" + Math.max(0, after - before) + " Mo libres");
+                          if (launch) { closePanel(); Tools.launch(this, MainActivity.RBX); }
+                      }, 800);
+                  }).start();
+              }
+
+              void toggleTorch() {
+                  try {
+                      CameraManager cm = getSystemService(CameraManager.class);
+                      for (String id : cm.getCameraIdList()) {
+                          Boolean f = cm.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
+                          if (f != null && f) {
+                              torch = !torch;
+                              cm.setTorchMode(id, torch);
+                              return;
+                          }
+                      }
+                      toast("Pas de flash sur ce téléphone");
+                  } catch (Exception e) {
+                      torch = false;
+                      toast("Lampe indisponible");
+                  }
+              }
+
+              // ---------- FUN ----------
+
+              void tabFun() {
+                  // chrono
+                  content.addView(label("Chronomètre"));
+                  TextView sw = tv(fmt(swNow()), 34, Color.WHITE);
+                  sw.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+                  sw.setGravity(Gravity.CENTER);
+                  content.addView(sw);
+                  LinearLayout r = row();
+                  Button go = btn(swRun ? "Pause" : "Start", null);
+                  go.setOnClickListener(v -> {
+                      if (swRun) { swAcc += SystemClock.elapsedRealtime() - swStart; swRun = false; }
+                      else { swStart = SystemClock.elapsedRealtime(); swRun = true; }
+                      go.setText(swRun ? "Pause" : "Start");
+                  });
+                  Button rs = btn("Reset", v -> { swRun = false; swAcc = 0; go.setText("Start"); sw.setText(fmt(0)); });
+                  r.addView(go, half(true));
+                  r.addView(rs, half(false));
+                  content.addView(r);
+                  h.post(new Runnable() {
+                      @Override public void run() { sw.setText(fmt(swNow())); h.postDelayed(this, 100); }
+                  });
+
+                  // réflexes
+                  content.addView(label("Test de réflexes   (record : " + (cfg.getLong("best", 0) > 0 ? cfg.getLong("best", 0) + " ms" : "aucun") + ")"));
+                  Button rx = btn("Touche pour commencer", null);
+                  rx.setOnClickListener(v -> react(rx));
+                  content.addView(rx);
+
+                  // hasard
+                  content.addView(label("Hasard"));
+                  TextView res = tv("—", 26, accent());
+                  res.setTypeface(Typeface.DEFAULT_BOLD);
+                  res.setGravity(Gravity.CENTER);
+                  content.addView(res);
+                  LinearLayout r2 = row();
+                  r2.addView(btn("Dé", v -> pop(res, String.valueOf(1 + rnd.nextInt(6)))), third());
+                  r2.addView(btn("1-100", v -> pop(res, String.valueOf(1 + rnd.nextInt(100)))), third());
+                  r2.addView(btn("Pile/Face", v -> pop(res, rnd.nextBoolean() ? "Pile" : "Face")), third());
+                  content.addView(r2);
+
+                  // compteur
+                  content.addView(label("Compteur"));
+                  LinearLayout r3 = row();
+                  Button plus = btn(String.valueOf(counter), null);
+                  plus.setTextSize(22);
+                  plus.setOnClickListener(v -> { counter++; plus.setText(String.valueOf(counter)); pop(plus, null); });
+                  Button zero = btn("0", v -> { counter = 0; plus.setText("0"); });
+                  r3.addView(plus, half(true));
+                  r3.addView(zero, half(false));
+                  content.addView(r3);
+              }
+
+              void react(Button b) {
+                  if (reactState == 0) {
+                      reactState = 1;
+                      b.setText("Attends le vert…");
+                      tint(b, 0xFFFF3D71);
+                      h.postDelayed(() -> {
+                          if (reactState != 1) return;
+                          reactState = 2;
+                          reactT0 = SystemClock.elapsedRealtime();
+                          b.setText("TOUCHE !");
+                          tint(b, 0xFF00C853);
+                      }, 1500 + rnd.nextInt(2500));
+                  } else if (reactState == 1) {
+                      reactState = 0;
+                      b.setText("Trop tôt ! Touche pour réessayer");
+                      tint(b, CARD);
+                  } else {
+                      long ms = SystemClock.elapsedRealtime() - reactT0;
+                      reactState = 0;
+                      long best = cfg.getLong("best", 0);
+                      boolean rec = best == 0 || ms < best;
+                      if (rec) cfg.edit().putLong("best", ms).apply();
+                      b.setText(ms + " ms" + (rec ? "  NOUVEAU RECORD" : "") + "  — rejouer");
+                      tint(b, CARD);
+                  }
+              }
+
+              long swNow() { return swAcc + (swRun ? SystemClock.elapsedRealtime() - swStart : 0); }
+
+              String fmt(long ms) {
+                  return String.format(Locale.FRANCE, "%02d:%02d.%d", ms / 60000, (ms / 1000) % 60, (ms / 100) % 10);
+              }
+
+              void pop(View v, String text) {
+                  if (text != null && v instanceof TextView) ((TextView) v).setText(text);
+                  v.setScaleX(0.7f);
+                  v.setScaleY(0.7f);
+                  v.animate().scaleX(1f).scaleY(1f).setDuration(180).start();
+              }
+
+              // ---------- CONFIG ----------
+
+              void tabConfig() {
+                  content.addView(label("Taille du bouton L"));
+                  content.addView(seek(50, cfg.getInt("size", 56) - 40, p -> {
+                      cfg.edit().putInt("size", p + 40).apply();
+                      styleBubble();
+                  }, null));
+
+                  content.addView(label("Opacité du bouton L"));
+                  content.addView(seek(70, cfg.getInt("alpha", 90) - 30, p -> {
+                      cfg.edit().putInt("alpha", p + 30).apply();
+                      styleBubble();
+                  }, null));
+
+                  content.addView(label("Couleur"));
+                  LinearLayout dots = row();
+                  for (int i = 0; i < COLORS.length; i++) {
+                      final int idx = i;
+                      View d = new View(this);
+                      GradientDrawable g = new GradientDrawable();
+                      g.setShape(GradientDrawable.OVAL);
+                      g.setColor(COLORS[i]);
+                      if (i == cfg.getInt("color", 0)) g.setStroke(dp(3), Color.WHITE);
+                      d.setBackground(g);
+                      d.setOnClickListener(v -> {
+                          cfg.edit().putInt("color", idx).apply();
+                          styleBubble();
+                          closePanel();
+                          togglePanel();
+                      });
+                      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(36), dp(36));
+                      lp.setMargins(dp(4), dp(6), dp(4), dp(6));
+                      dots.addView(d, lp);
+                  }
+                  content.addView(dots);
+
+                  content.addView(btn("Remettre le bouton en place", v -> {
+                      bp.x = 0;
+                      bp.y = dp(200);
+                      cfg.edit().putInt("bx", 0).putInt("by", bp.y).apply();
+                      wm.updateViewLayout(bubble, bp);
+                  }));
+                  content.addView(btn("Fermer le bouton L", v -> stopSelf()));
+                  content.addView(tv("Pour le rallumer : ouvre RBX Boost → ACTIVER LE BOUTON L", 11, DIM));
+              }
+
+              // ---------- helpers UI ----------
+
+              int accent() { return COLORS[cfg.getInt("color", 0) % COLORS.length]; }
+
+              static int darker(int c) {
+                  return Color.argb(255, (int) (Color.red(c) * 0.6f), (int) (Color.green(c) * 0.6f), (int) (Color.blue(c) * 0.6f));
+              }
+
+              TextView tv(String s, int sp, int color) {
+                  TextView t = new TextView(this);
+                  t.setText(s);
+                  t.setTextSize(sp);
+                  t.setTextColor(color);
+                  return t;
+              }
+
+              TextView stat() {
+                  TextView t = tv("…", 16, Color.WHITE);
+                  t.setTypeface(Typeface.MONOSPACE);
+                  t.setPadding(dp(12), dp(10), dp(12), dp(10));
+                  GradientDrawable g = new GradientDrawable();
+                  g.setColor(CARD);
+                  g.setCornerRadius(dp(10));
+                  t.setBackground(g);
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+                  lp.topMargin = dp(6);
+                  content.addView(t, lp);
+                  return t;
+              }
+
+              TextView label(String s) {
+                  TextView t = tv(s, 12, DIM);
+                  t.setTypeface(Typeface.DEFAULT_BOLD);
+                  t.setPadding(dp(2), dp(14), 0, dp(2));
+                  return t;
+              }
+
+              Button btn(String s, View.OnClickListener l) {
+                  Button b = new Button(this);
+                  b.setText(s);
+                  b.setAllCaps(false);
+                  b.setTextColor(Color.WHITE);
+                  b.setTextSize(14);
+                  b.setStateListAnimator(null);
+                  tint(b, CARD);
+                  if (l != null) b.setOnClickListener(l);
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(48));
+                  lp.topMargin = dp(6);
+                  b.setLayoutParams(lp);
+                  return b;
+              }
+
+              void tint(View v, int color) {
+                  GradientDrawable g = new GradientDrawable();
+                  g.setColor(color);
+                  g.setCornerRadius(dp(12));
+                  v.setBackground(g);
+              }
+
+              LinearLayout row() {
+                  LinearLayout r = new LinearLayout(this);
+                  r.setOrientation(LinearLayout.HORIZONTAL);
+                  r.setGravity(Gravity.CENTER_VERTICAL);
+                  return r;
+              }
+
+              LinearLayout.LayoutParams half(boolean left) {
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(48), 1f);
+                  lp.topMargin = dp(6);
+                  if (left) lp.rightMargin = dp(4); else lp.leftMargin = dp(4);
+                  return lp;
+              }
+
+              LinearLayout.LayoutParams third() {
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(48), 1f);
+                  lp.setMargins(dp(3), dp(6), dp(3), 0);
+                  return lp;
+              }
+
+              SeekBar seek(int max, int cur, IntConsumer onChange, Runnable onTouchCheck) {
+                  SeekBar s = new SeekBar(this);
+                  s.setMax(max);
+                  s.setProgress(Math.max(0, Math.min(max, cur)));
+                  s.getProgressDrawable().setTint(accent());
+                  s.getThumb().setTint(accent());
+                  s.setPadding(dp(12), dp(10), dp(12), dp(10));
+                  s.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                      @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) { if (fromUser) onChange.accept(p); }
+                      @Override public void onStartTrackingTouch(SeekBar sb) { if (onTouchCheck != null) onTouchCheck.run(); }
+                      @Override public void onStopTrackingTouch(SeekBar sb) { }
+                  });
+                  return s;
+              }
+
+              void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
+
+              int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density + 0.5f); }
+          }
+          EOF
+
+      - name: Build APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: RBX Boost ${{ github.run_number }}
+          files: app/build/outputs/apk/debug/app-debug.apk
